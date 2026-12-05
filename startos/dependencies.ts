@@ -1,3 +1,9 @@
 import { sdk } from './sdk'
 
-export const setDependencies = sdk.setupDependencies(async ({ effects }) => ({}))
+/**
+ * No dependencies: a Bitcoin Cash node needs nothing else on the server.
+ *
+ * The relationship runs the other way: other packages depend on THIS one,
+ * which is why the ids in startos/utils.ts are treated as an API.
+ */
+export const dependencies = sdk.Dependencies.of()
