@@ -1,19 +1,52 @@
+import { storeJson } from './fileModels/store.json'
+import { i18n } from './i18n'
 import { sdk } from './sdk'
+import {
+  p2pHostId,
+  p2pInterfaceId,
+  p2pPort,
+  rpcHostId,
+  rpcInterfaceId,
+  rpcPort,
+  zmqHostId,
+  zmqPort,
+} from './utils'
 
+/**
+ * Recipe: "Expose Multiple Interfaces", plus "Exposing a bridge-only port"
+ * from service-to-service.md.
+ *
+ *   p2p  Always bound and exported. Inbound peers are what make the node a
+ *        participant rather than a spectator.
+ *
+ *   rpc  Bound and exported ONLY when "Share RPC" is on, which is also what
+ *        moves bitcoind's rpcbind off loopback. With it off, nothing outside
+ *        this container can reach the RPC: the state a dependent sees as
+ *        "running, synced and unreachable".
+ *
+ *   zmq  Bound when "Share RPC" is on, and NEVER exported. ZeroMQ is
+ *        unauthenticated; exporting it would put the stream on the LAN.
+ *        Dependents resolve it with sdk.host.getBridgeAddress, which needs
+ *        only the binding.
+ */
 export const setInterfaces = sdk.setupInterfaces(async ({ effects }) => {
-  // ── P2P ────────────────────────────────────────────────────────────────────
-  const p2pMulti = sdk.MultiHost.of(effects, 'p2p')
-  const p2pOrigin = await p2pMulti.bindPort(8333, {
+  const receipts = []
+
+  // Same external port as internal, so the address this node advertises to
+  // the network is the one that actually works.
+  const p2pHost = sdk.MultiHost.of(effects, p2pHostId)
+  const p2pOrigin = await p2pHost.bindPort(p2pPort, {
     protocol: null,
     addSsl: null,
-    preferredExternalPort: 8333,
+    preferredExternalPort: p2pPort,
     secure: { ssl: false },
   })
   const p2p = sdk.createInterface(effects, {
-    name: 'Peer Interface',
-    id: 'p2p',
-    description:
-      'Listens for incoming connections from peers on the Bitcoin Cash network',
+    name: i18n('Peer'),
+    id: p2pInterfaceId,
+    description: i18n(
+      'Accepts inbound connections from other Bitcoin Cash nodes. Leave this reachable to help others sync.',
+    ),
     type: 'p2p',
     masked: false,
     schemeOverride: { ssl: null, noSsl: null },
@@ -21,50 +54,37 @@ export const setInterfaces = sdk.setupInterfaces(async ({ effects }) => {
     path: '',
     query: {},
   })
-  const p2pReceipt = await p2pOrigin.export([p2p])
+  receipts.push(await p2pOrigin.export([p2p]))
 
-  // ── RPC ────────────────────────────────────────────────────────────────────
-  const rpcMulti = sdk.MultiHost.of(effects, 'rpc')
-  const rpcOrigin = await rpcMulti.bindPort(9002, {
-    protocol: null,
-    addSsl: null,
-    preferredExternalPort: 9002,
-    secure: { ssl: false },
-  })
-  const rpc = sdk.createInterface(effects, {
-    name: 'RPC Interface',
-    id: 'rpc',
-    description: 'Listens for JSON-RPC commands from wallets and services',
-    type: 'api',
-    masked: false,
-    schemeOverride: { ssl: null, noSsl: 'http' },
-    username: null,
-    path: '/',
-    query: {},
-  })
-  const rpcReceipt = await rpcOrigin.export([rpc])
+  const shareRpc =
+    (await storeJson.read((s) => s.shareRpc).const(effects)) ?? false
 
-  // ── ZeroMQ ─────────────────────────────────────────────────────────────────
-  const zmqMulti = sdk.MultiHost.of(effects, 'zmq')
-  const zmqOrigin = await zmqMulti.bindPort(7002, {
-    protocol: null,
-    addSsl: null,
-    preferredExternalPort: 28332,
-    secure: { ssl: false },
-  })
-  const zmq = sdk.createInterface(effects, {
-    name: 'ZeroMQ Interface',
-    id: 'zmq',
-    description:
-      'Publishes block and transaction notifications to subscribing services',
-    type: 'api',
-    masked: false,
-    schemeOverride: { ssl: null, noSsl: null },
-    username: null,
-    path: '',
-    query: {},
-  })
-  const zmqReceipt = await zmqOrigin.export([zmq])
+  if (shareRpc) {
+    const rpcHost = sdk.MultiHost.of(effects, rpcHostId)
+    const rpcOrigin = await rpcHost.bindPort(rpcPort, { protocol: 'http' })
+    const rpc = sdk.createInterface(effects, {
+      name: i18n('JSON-RPC'),
+      id: rpcInterfaceId,
+      description: i18n(
+        'Bitcoin Cash Node JSON-RPC, for packages and clients that need a trusted Bitcoin Cash node. Every request needs a credential: the cookie, or an RPC user created with the Generate RPC User action.',
+      ),
+      type: 'api',
+      masked: false,
+      schemeOverride: null,
+      username: null,
+      path: '',
+      query: {},
+    })
+    receipts.push(await rpcOrigin.export([rpc]))
 
-  return [p2pReceipt, rpcReceipt, zmqReceipt]
+    // Bridge-only: bound so dependents can reach it, never exported.
+    await sdk.MultiHost.of(effects, zmqHostId).bindPort(zmqPort, {
+      protocol: null,
+      addSsl: null,
+      preferredExternalPort: zmqPort,
+      secure: { ssl: false },
+    })
+  }
+
+  return receipts
 })
